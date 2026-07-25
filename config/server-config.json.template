@@ -1,0 +1,7 @@
+{
+  "DOMAIN": "your-server-domain.com",
+  "USERNAME": "your_username",
+  "PASSWORD": "your_password",
+  "USER_CERT": "certs/user.p12",
+  "CERT_PASSWORD": "cert_password"
+}

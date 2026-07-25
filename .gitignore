@@ -1,0 +1,7 @@
+*.p12
+scratch
+downloads
+certs
+config/*.json
+*.log
+*.geojson
