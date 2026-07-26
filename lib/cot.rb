@@ -4,7 +4,7 @@ require 'json'
 
 class CoT
   attr_accessor :uid, :type, :callsign, :time, :start, :stale, :how,
-                :lat, :lon, :hae, :ce, :le, :raw_xml
+                :lat, :lon, :hae, :ce, :le, :raw_xml, :vertices, :remarks
 
   # Parses 'how' string like "m-g" into a hash e.g., { method: :machine, domain: :gps }
   # Based on MIL-STD-2525 and common TAK usage.
@@ -65,6 +65,20 @@ class CoT
     extracted_callsign = contact ? contact['callsign'] : nil
     
     cot.callsign = injected_callsign || extracted_callsign || "Unknown-#{cot.uid}"
+    
+    remarks_node = doc.at_xpath('//event/detail/remarks')
+    cot.remarks = remarks_node ? remarks_node.text : nil
+
+    # Extract user-drawn shape vertices if present
+    link_nodes = doc.xpath('//event/detail/link[@point]')
+    if link_nodes.any?
+      cot.vertices = link_nodes.map do |link|
+        # point is "lat,lon,hae"
+        parts = link['point'].split(',').map(&:to_f)
+        # return as [lon, lat, hae] for geojson
+        [parts[1], parts[0], parts[2] || 0.0]
+      end
+    end
     
     cot
   end
@@ -140,8 +154,19 @@ class CoT
   end
 
   # Generates a GeoJSON FeatureCollection from an array of CoTs.
-  # Creates a LineString for each user's track, plus Point features for individual reports.
-  def self.to_geojson(cots_array)
+  # Options:
+  #   - filter_untrustworthy (Boolean, default: false) - If true, removes invalid GPS points and high velocity spikes.
+  #   - max_velocity_mps (Numeric, default: 100) - The velocity threshold for filtering.
+  #   - last_point_end_time_offset (Numeric, default: 86400) - Seconds to add to the last point's time to generate its end_time.
+  def self.to_geojson(cots_array, options = {})
+    filter_untrustworthy = options.fetch(:filter_untrustworthy, false)
+    max_velocity = options.fetch(:max_velocity_mps, 100)
+    end_time_offset = options.fetch(:last_point_end_time_offset, 86400)
+
+    if filter_untrustworthy
+      cots_array = clean_tracks(cots_array, max_velocity_mps: max_velocity)
+    end
+
     features = []
 
     # Group CoTs by UID
@@ -178,8 +203,8 @@ class CoT
         }
       end
 
-      # 2. Generate individual Points
-      valid_cots.each do |cot|
+      # 2. Generate individual Points or Shapes
+      valid_cots.each_with_index do |cot, index|
         how_str = "Unknown"
         if cot.how.is_a?(Hash)
           method_str = cot.how[:method] ? cot.how[:method].to_s.capitalize : ''
@@ -189,23 +214,49 @@ class CoT
           how_str = cot.how
         end
 
+        geom = nil
+        # Check if it's a shape (u-d-r, u-d-f, etc.) with vertices
+        if cot.type&.start_with?('u-d-') && cot.vertices && cot.vertices.size > 1
+          # Close the polygon if needed and if it's not a line (u-d-l)
+          coords = cot.vertices.dup
+          if !cot.type.start_with?('u-d-l') && coords.first != coords.last
+            coords << coords.first
+          end
+          
+          if cot.type.start_with?('u-d-l')
+            geom = { type: "LineString", coordinates: coords }
+          else
+            geom = { type: "Polygon", coordinates: [coords] }
+          end
+        else
+          geom = { type: "Point", coordinates: [cot.lon, cot.lat, cot.hae || 0.0] }
+        end
+
+        # Calculate end_time for the point based on the next point's time
+        point_end_time = nil
+        if index < valid_cots.size - 1
+          next_cot = valid_cots[index + 1]
+          point_end_time = next_cot.time ? next_cot.time.iso8601 : nil
+        else
+          point_end_time = cot.time ? (cot.time + end_time_offset).iso8601 : nil
+        end
+
         features << {
           type: "Feature",
-          geometry: {
-            type: "Point",
-            coordinates: [cot.lon, cot.lat, cot.hae || 0.0]
-          },
+          geometry: geom,
           properties: {
             uid: uid,
             callsign: cot.callsign,
-            feature_type: "point",
+            feature_type: geom[:type] == "Point" ? "point" : "shape",
             type: cot.type,
             time: cot.time&.iso8601,
+            end_time: point_end_time,
             stale: cot.stale&.iso8601,
             how: how_str,
             ce: cot.ce,
-            le: cot.le
-          }
+            le: cot.le,
+            remarks: cot.remarks
+          }.compact
         }
       end
     end
