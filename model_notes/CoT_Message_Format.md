@@ -11,7 +11,7 @@ The `<event>` tag is the root wrapper for every CoT message. It encapsulates "wh
 | :--- | :--- | :--- | :--- |
 | **`version`** | Yes | `decimal` | Schema version (must be `2.0` or higher). |
 | **`uid`** | Yes | `string` | A globally unique identifier for this specific piece of information. Several updates may use the same UID; the latest by timestamp overwrites previous ones. |
-| **`type`** | Yes | `string` | A hierarchical, dash-delimited string detailing what the object is (e.g., `a-h-G` for Atom-Hostile-Ground). See ATAK `type` documentation. |
+| **`type`** | Yes | `string` | A hierarchical, dash-delimited string detailing what the object is (e.g., `a-h-G` for Atom-Hostile-Ground). See **The `type` Attribute Taxonomy** below. |
 | **`time`** | Yes | `dateTime` | The time the event was generated (e.g., `2002-10-05T17:01:14.00Z`). |
 | **`start`** | Yes | `dateTime` | The start of the validity interval for this event. |
 | **`stale`** | Yes | `dateTime` | The end of the validity interval. After this time, the event should be dropped or considered expired. |
@@ -117,3 +117,48 @@ Carries the physical orientation/attitude of a moving body (primarily aircraft).
 *   **`<sensor>`**: Details regarding a sensor's field of view (FOV), azimuth, and elevation.
 *   **`<link>`**: Connects this CoT event to another UID (e.g., parent-child relationships between units or drawing groupings).
 *   **`<image>`**: Pointers to associated imagery files.
+
+---
+
+## 4. The `type` Attribute Taxonomy
+
+Based on the MITRE `types.txt` and ATAK extensions, the `type` string is a hierarchically organized, dash-delimited (`-`) representation of the event's classification.
+
+### A. Root Types (First Position)
+*   **`a`**: **Atoms** - Physical entities (troops, vehicles, facilities).
+*   **`b`**: **Bits** - Data, mappings, or meta-information (imagery, weather, alarms).
+*   **`r`**: **Reservation / Restriction** - Notices about areas for deconfliction.
+*   **`t`**: **Tasking** - Requests or orders.
+*   **`c`**: **Capability** - Capabilities applied to an area.
+*   **`y`**: **Reply** - Responses to taskings.
+*   **`u`**: **User Defined** - *(ATAK Specific)* Drawings, custom shapes, and UI elements.
+
+### B. Atoms Taxonomy (`a-<affiliation>-<dimension>-<function>`)
+Integrates heavily with the MIL-STD-2525 tactical symbol framework.
+*   **Affiliation (2nd Position):**
+    *   `p` (Pending), `u` (Unknown), `a` (Assumed friend), `f` (Friend), `n` (Neutral), `s` (Suspect), `h` (Hostile), `j` (Joker), `k` (Faker), `o` (None specified), `x` (Other).
+*   **Battle Dimension (3rd Position - Upper Case):**
+    *   `P` (Space), `A` (Air), `G` (Ground), `S` (Sea Surface), `U` (Sea Subsurface), `X` (Other).
+*   **Function (4th+ Position - Upper Case):** 
+    *   Maps to MIL-STD-2525 function fields (e.g., `U-C` for Unit-Combat).
+
+### C. Bits Taxonomy (`b-<dimension>-...`)
+*   **`b-i` (Imagery):** `e` (Electro-optical), `i` (Infrared), `v` (Video), `t` (Topographic map).
+*   **`b-m` (Mapping):** `p` (Designated point), `r` (Route), `w` (Waypoints), `s` (Sensor point of interest, e.g., `b-m-p-s-p-i`).
+*   **`b-a` (Aggregate):** Represents a container.
+*   **`b-d` (Sensor Detection):** `s` (Seismic), `a` (Acoustic), `m` (Motion).
+*   **`b-l` (Alarms):** `c` (CBRNE), `f` (Fire), `m` (Meteorological).
+*   **`b-w` (Weather)**
+*   **`b-r` (Report)**
+
+### D. Tasking (`t-...`) & Reply (`y-...`)
+*   **Tasking (`t-<type>`):** `a` (Air), `s` (Surveillance), `c` (Chip/image request), `k` (Strike), `m` (Mensurate).
+*   **Reply (`y-<classification>`):** `a` (Ack), `s` (Status), `c` (Complete).
+
+### E. ATAK User-Defined Shapes (`u-d-...`)
+Found in the ATAK source code, used for drawing features on the map:
+*   `u-d-p`: Generic point / reference point
+*   `u-d-r`: Rectangle shape
+*   `u-d-c-c`: Circle shape (center point)
+*   `u-d-f`: Free-form drawn shape
+*   `u-d-v`: Vehicle shape placement
