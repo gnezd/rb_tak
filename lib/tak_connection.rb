@@ -279,11 +279,16 @@ class TAKConnection
   def monitor_stream_protobuf
     begin
       require 'google/protobuf'
+      # Add takproto directory to load path so generated files can require each other
+      takproto_dir = File.join(__dir__, 'takproto')
+      $LOAD_PATH.unshift(takproto_dir) unless $LOAD_PATH.include?(takproto_dir)
+      
       # Dynamically require the compiled ruby proto files
-      Dir.glob(File.join(__dir__, 'takproto', '*_pb.rb')).each { |file| require file }
+      Dir.glob(File.join(takproto_dir, '*_pb.rb')).each { |file| require file }
     rescue LoadError => e
       puts "Protobuf libraries not found. Ensure grpc-tools and google-protobuf are installed,"
       puts "and run: grpc_tools_ruby_protoc -I lib/takproto --ruby_out=lib/takproto lib/takproto/*.proto"
+      puts "Exact error: \#{e.message}"
       return
     end
 
