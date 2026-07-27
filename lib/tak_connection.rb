@@ -237,4 +237,41 @@ class TAKConnection
       ssl_sock.close if ssl_sock && !ssl_sock.closed?
     end
   end
+
+  # ---
+  # PROTOBUF BLUEPRINT
+  # ---
+  # To operate TAKConnection in bandwidth-sensitive environments, 
+  # the XML connection can be upgraded to Protobuf (takproto).
+  #
+  # Prerequisites:
+  # 1. Compile the .proto files in `lib/takproto/` using the `grpc-tools` gem.
+  # 2. Require the resulting ruby files here (e.g. `require 'takmessage_pb'`).
+  #
+  # Blueprint of the Binary Stream Loop:
+  # def monitor_stream_protobuf
+  #   # ... (Establish TLS socket identically to `monitor_stream`)
+  #
+  #   # Step 1: Wait for server to advertise `t-x-takp-v` (Support)
+  #   # Step 2: Send `t-x-takp-q` (Request version 1)
+  #   # Step 3: Wait for server to send `t-x-takp-r` (Response)
+  #   
+  #   # Step 4: The stream is now binary. Loop forever reading frames:
+  #   loop do
+  #     magic_byte = ssl_sock.read(1)&.ord
+  #     break unless magic_byte
+  #     
+  #     if magic_byte == 191 # 0xBF
+  #       # 1. Read Varint length (See model_notes/Protobuf_Ruby_Implementation_Guide.md)
+  #       payload_len = decode_varint(ssl_sock)
+  #       
+  #       # 2. Read Protobuf payload
+  #       payload = ssl_sock.read(payload_len)
+  #       
+  #       # 3. Decode into TakMessage (Requires google-protobuf gem)
+  #       # tak_msg = Atakmap::Commoncommo::Protobuf::V1::TakMessage.decode(payload)
+  #       # yield tak_msg.cotEvent if tak_msg.cotEvent
+  #     end
+  #   end
+  # end
 end
