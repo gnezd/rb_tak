@@ -238,40 +238,162 @@ class TAKConnection
     end
   end
 
-  # ---
-  # PROTOBUF BLUEPRINT
-  # ---
-  # To operate TAKConnection in bandwidth-sensitive environments, 
-  # the XML connection can be upgraded to Protobuf (takproto).
-  #
-  # Prerequisites:
-  # 1. Compile the .proto files in `lib/takproto/` using the `grpc-tools` gem.
-  # 2. Require the resulting ruby files here (e.g. `require 'takmessage_pb'`).
-  #
-  # Blueprint of the Binary Stream Loop:
-  # def monitor_stream_protobuf
-  #   # ... (Establish TLS socket identically to `monitor_stream`)
-  #
-  #   # Step 1: Wait for server to advertise `t-x-takp-v` (Support)
-  #   # Step 2: Send `t-x-takp-q` (Request version 1)
-  #   # Step 3: Wait for server to send `t-x-takp-r` (Response)
-  #   
-  #   # Step 4: The stream is now binary. Loop forever reading frames:
-  #   loop do
-  #     magic_byte = ssl_sock.read(1)&.ord
-  #     break unless magic_byte
-  #     
-  #     if magic_byte == 191 # 0xBF
-  #       # 1. Read Varint length (See model_notes/Protobuf_Ruby_Implementation_Guide.md)
-  #       payload_len = decode_varint(ssl_sock)
-  #       
-  #       # 2. Read Protobuf payload
-  #       payload = ssl_sock.read(payload_len)
-  #       
-  #       # 3. Decode into TakMessage (Requires google-protobuf gem)
-  #       # tak_msg = Atakmap::Commoncommo::Protobuf::V1::TakMessage.decode(payload)
-  #       # yield tak_msg.cotEvent if tak_msg.cotEvent
-  #     end
-  #   end
-  # end
+  # ==========================================
+  # PROTOBUF (takproto) IMPLEMENTATION
+  # ==========================================
+  
+  # Decodes a Base128 Varint from the socket
+  def self.decode_varint(socket)
+    shift = 0
+    result = 0
+    loop do
+      byte = socket.read(1)&.ord
+      raise EOFError, "Socket closed while reading varint" if byte.nil?
+      result |= (byte & 0x7f) << shift
+      break if (byte & 0x80) == 0
+      shift += 7
+    end
+    result
+  end
+
+  # Encodes an integer to a Base128 Varint
+  def self.encode_varint(int)
+    bytes = []
+    while int > 127
+      bytes << ((int & 0x7F) | 0x80)
+      int >>= 7
+    end
+    bytes << (int & 0x7F)
+    bytes.pack('C*')
+  end
+
+  # Sends a binary Protobuf TakMessage over the socket
+  def self.send_takproto(ssl_sock, tak_message)
+    payload = Atakmap::Commoncommo::Protobuf::V1::TakMessage.encode(tak_message)
+    ssl_sock.write([191].pack('C')) # Magic Byte 0xBF
+    ssl_sock.write(encode_varint(payload.bytesize))
+    ssl_sock.write(payload)
+    ssl_sock.flush
+  end
+
+  def monitor_stream_protobuf
+    begin
+      require 'google/protobuf'
+      # Dynamically require the compiled ruby proto files
+      Dir.glob(File.join(__dir__, 'takproto', '*_pb.rb')).each { |file| require file }
+    rescue LoadError => e
+      puts "Protobuf libraries not found. Ensure grpc-tools and google-protobuf are installed,"
+      puts "and run: grpc_tools_ruby_protoc -I lib/takproto --ruby_out=lib/takproto lib/takproto/*.proto"
+      return
+    end
+
+    begin
+      tcp_sock = Socket.tcp(@domain, @stream_port, connect_timeout: 5)
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.cert = @p12.certificate
+      ctx.key = @p12.key
+      ctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+      ssl_sock = OpenSSL::SSL::SSLSocket.new(tcp_sock, ctx)
+      ssl_sock.sync_close = true
+      ssl_sock.connect
+      
+      buffer = ""
+      negotiated = false
+      
+      puts "Starting Protobuf Negotiation (XML Phase)..."
+      
+      # PHASE 1: XML Negotiation
+      while !negotiated
+        data = ssl_sock.readpartial(4096)
+        buffer << data
+        
+        while (start_idx = buffer.index('<event')) && (end_idx = buffer.index('</event>', start_idx))
+          end_tag_len = '</event>'.length
+          event_xml = buffer[start_idx...(end_idx + end_tag_len)]
+          buffer.slice!(0...(end_idx + end_tag_len))
+          
+          # Server advertises support
+          if event_xml.include?('t-x-takp-v') && event_xml.include?('TakProtocolSupport')
+            puts "Server advertised Protobuf support! Requesting Version 1..."
+            now = Time.now.utc
+            stale = now + 60
+            req_uid = "takp-req-\#{@uid_callsign_map.keys.first || 'API-Bot'}"
+            req_xml = %(<?xml version="1.0" encoding="UTF-8"?><event version="2.0" uid="\#{req_uid}" type="t-x-takp-q" time="\#{now.iso8601}" start="\#{now.iso8601}" stale="\#{stale.iso8601}" how="m-g"><point lat="0.0" lon="0.0" hae="0.0" ce="9999999.0" le="9999999.0" /><detail><TakControl><TakRequest version="1"/></TakControl></detail></event>\n)
+            ssl_sock.puts(req_xml)
+          
+          # Server approves request
+          elsif event_xml.include?('t-x-takp-r')
+            if event_xml.include?('status="true"')
+              puts "Protobuf Negotiation Successful! Switching to binary stream."
+              negotiated = true
+              break
+            else
+              puts "Server denied Protobuf request. Falling back to standard XML."
+              return
+            end
+          end
+        end
+      end
+      
+      # PHASE 2: Binary Streaming
+      loop do
+        magic_byte = nil
+        if buffer.bytesize > 0
+          magic_byte = buffer.slice!(0).ord
+        else
+          magic_byte = ssl_sock.read(1)&.ord
+        end
+        
+        break unless magic_byte
+        
+        if magic_byte == 191 # 0xBF
+          payload_len = 0
+          shift = 0
+          loop do
+            byte = nil
+            if buffer.bytesize > 0
+              byte = buffer.slice!(0).ord
+            else
+              byte = ssl_sock.read(1)&.ord
+            end
+            
+            raise EOFError if byte.nil?
+            payload_len |= (byte & 0x7f) << shift
+            break if (byte & 0x80) == 0
+            shift += 7
+          end
+          
+          # Read exactly payload_len bytes
+          payload = ""
+          if buffer.bytesize > 0
+            take_len = [buffer.bytesize, payload_len].min
+            payload << buffer.slice!(0, take_len)
+          end
+          
+          while payload.bytesize < payload_len
+            chunk = ssl_sock.read(payload_len - payload.bytesize)
+            raise EOFError if chunk.nil?
+            payload << chunk
+          end
+          
+          # Decode Protobuf
+          tak_msg = Atakmap::Commoncommo::Protobuf::V1::TakMessage.decode(payload)
+          
+          if tak_msg.cotEvent
+            yield tak_msg.cotEvent if block_given?
+          elsif tak_msg.takControl
+            yield tak_msg.takControl if block_given?
+          end
+        else
+          # Skip invalid magic bytes
+        end
+      end
+    rescue EOFError
+      puts "Stream disconnected by server."
+    rescue StandardError => e
+      puts "Error in binary stream: \#{e.message}"
+    ensure
+      ssl_sock.close if ssl_sock && !ssl_sock.closed?
+    end
+  end
 end
