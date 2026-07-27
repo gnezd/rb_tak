@@ -1,7 +1,9 @@
-*.p12
 scratch
 downloads
 certs
+atak-civ-src
+lib/takproto
 config/*.json
 *.log
 *.geojson
+*.p12
